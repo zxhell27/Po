@@ -1,5 +1,5 @@
 --[[
-  Pixel Odyssey - Auto Perfect  v4.2 FINAL  (PC + Android)
+  Pixel Odyssey - Auto Perfect  v4.3  (PC + Android)
   Kelas: Aion (Ouroboros / Eternity) · Auto Battle · Auto Build · Rapikan · Upgrade potensi · Umbra · Form · Skip ULTRA
 
   CARA PAKAI DI HP:
@@ -19,7 +19,7 @@
   Analisis: pesan server (Remotes.Event) + Rules.preview -> saran langkah tiap giliran.
 ]]
 
-local VERSI = "4.2"
+local VERSI = "4.3"
 local G = (getgenv and getgenv()) or _G
 if G.POAP and G.POAP.Stop then pcall(G.POAP.Stop) end
 if G.PO_SPY then pcall(G.PO_SPY) end
@@ -72,6 +72,9 @@ local cfg = {
   AutoUmbra = true, AutoLegacy = true, BudgetLegacy = 0.8, AutoAltar = true, AutoAltarGlory = true,
   AutoCrucible = false, CrucibleCoba = 2, AutoAbyss = false, AbyssUlang = false,
   AutoEclipse = false, EclRush = false, EclHatiMin = 3,
+  EclLevel = 0, EclKali = 0,   -- EclKali: berapa run Eclipse/Boss Rush lalu Auto Eclipse berhenti sendiri (0 = terus)   -- level Eclipse yang dimainkan: 0 = tertinggi, mis. 70 = Eclipse 70 (maks clear terbaik + 1)
+  EclUlang = "", EclUlangKali = 3, EclUlangHati = 2, EclUlangPulang = false,   -- Eclipse: stage yang diulang ("2,5"), berapa kali, heart minimal, pulang sesudah stage terakhir yang dipilih
+  UrlSkrip = "https://raw.githubusercontent.com/zxhell27/Po/refs/heads/main/Po_4.2.lua",   -- cadangan bila file lokal tidak ada (pindah server)
   IkutTeleport = true,
   ModeBattle = "analis", -- "brutal": damage maksimum, inti dulu, tanpa basa-basi · "analis": baca katalog makhluk (pola, elemen, kelemahan)
   Simulasi = false,  -- (eksperimen, tidak akurat di klien) simulasi mesin game (Rules.heroAct/enemyAct)
@@ -2018,8 +2021,95 @@ end
 local langkahHasil, langkahSisip
 pcall(function()
   local e = HttpService:JSONDecode(fs.baca("AutoKK/ecl_run.json") or "{}")
-  if type(e) == "table" and e.mode and os.time() - (tonumber(e.t) or 0) < 3 * 3600 then rute.eclMode = e.mode end
+  if type(e) == "table" and e.mode and os.time() - (tonumber(e.t) or 0) < 3 * 3600 then
+    rute.eclMode = e.mode
+    rute.eclActs = type(e.acts) == "table" and e.acts or nil
+    rute.eclTahap = tonumber(e.tahap) or 1
+    rute.eclUlangN = type(e.ulang) == "table" and e.ulang or {}
+  end
 end)
+-- ===== ECLIPSE: ULANG BERKALI-KALI DI LEVEL PILIHAN =====
+rute.bacaRun = function()
+  local ok, e = pcall(function() return HttpService:JSONDecode(fs.baca("AutoKK/ecl_ulang.json") or "{}") end)
+  return (ok and type(e) == "table") and e or {}
+end
+rute.hitungRun = function(menang)
+  local e = rute.bacaRun()
+  e.n = (tonumber(e.n) or 0) + 1
+  e.menang = (tonumber(e.menang) or 0) + (menang and 1 or 0)
+  e.t = os.time()
+  fs.tulis("AutoKK/ecl_ulang.json", HttpService:JSONEncode(e))
+  local batas = tonumber(cfg.EclKali) or 0
+  log(string.format("Eclipse: run ke-%d selesai (%s)%s", e.n, menang and "menang" or "kalah", batas > 0 and (" dari " .. batas) or ""))
+  if batas > 0 and e.n >= batas and cfg.AutoEclipse then
+    cfg.AutoEclipse = false
+    rute.pulangTerakhir = true   -- run terakhir tetap ditutup dengan RETURN HOME
+    simpan()
+    log("Eclipse: " .. e.n .. " run selesai -> Auto Eclipse dimatikan")
+  end
+end
+rute.resetRun = function() fs.tulis("AutoKK/ecl_ulang.json", "{}") end
+-- ===== ECLIPSE: ULANG STAGE TERTENTU =====
+-- Stage = urutan act harian Eclipse (Boss Rush: bos ke-1..10, rantai: act ke-1..3). Diulang lewat tombol resmi
+-- "PLAY IT AGAIN" (go=retry) sesudah MENANG. Tidak pernah forfeit/abandon (itu memakan heart).
+rute.stageDipilih = function(n)
+  if not n then return false end
+  for a, b in tostring(cfg.EclUlang or ""):gmatch("(%d+)%s*%-?%s*(%d*)") do
+    local x, y = tonumber(a), tonumber(b) or tonumber(a)
+    if x and y and n >= math.min(x, y) and n <= math.max(x, y) then return true end
+  end
+  return false
+end
+rute.stageTerakhir = function()
+  local m = 0
+  for a, b in tostring(cfg.EclUlang or ""):gmatch("(%d+)%s*%-?%s*(%d*)") do m = math.max(m, tonumber(b) or 0, tonumber(a) or 0) end
+  return m
+end
+rute.simpanEclRun = function()
+  pcall(function()
+    local e = HttpService:JSONDecode(fs.baca("AutoKK/ecl_run.json") or "{}")
+    if type(e) ~= "table" then e = {} end
+    e.mode = e.mode or rute.eclMode
+    e.t = e.t or os.time()
+    e.acts = rute.eclActs or e.acts
+    e.tahap = rute.eclTahap or 1
+    e.ulang = rute.eclUlangN or {}
+    fs.tulis("AutoKK/ecl_run.json", HttpService:JSONEncode(e))
+  end)
+end
+rute.actDari = function(a)
+  if type(a) == "number" then return a end
+  if type(a) == "string" then
+    if tonumber(a) then return tonumber(a) end
+    -- server mengirim id teks (mis. "the_watchman_s_hill"): cari nomornya di Data.Acts
+    local ok, n = pcall(function()
+      for i, x in pairs(Data and Data.Acts or {}) do
+        if type(x) == "table" and (x.id == a or x.key == a or x.slug == a) then return tonumber(i) or tonumber(x.n) end
+      end
+    end)
+    return ok and n or nil
+  end
+  if type(a) == "table" then return tonumber(a.n) or tonumber(a.act) or tonumber(a.num) or tonumber(a.id) or tonumber(a.i) or tonumber(a.index) end
+end
+-- stage keberapa: dari nomor act di pesan server (cocokkan dengan daftar act harian), cadangan: hitungan sendiri
+rute.tahapEclipse = function(m)
+  local exp = type(m) == "table" and type(m.exp) == "table" and m.exp or {}
+  local n = rute.actDari(exp.act) or rute.eclActKini
+  local acts = rute.eclActs
+  if not acts then
+    pcall(function()
+      local c = HttpService:JSONDecode(fs.baca("AutoKK/camp_cache.json") or "{}")
+      if type(c) == "table" and type(c.eclipse) == "table" and type(c.eclipse.acts) == "table" then acts = c.eclipse.acts end
+    end)
+  end
+  if n and type(acts) == "table" then
+    local urut = {}
+    for _, x in pairs(acts) do if tonumber(x) then table.insert(urut, tonumber(x)) end end
+    table.sort(urut)
+    for i, x in ipairs(urut) do if x == n then return i, n end end
+  end
+  return rute.eclTahap or 1, n
+end
 local function bacaKartu(c)
   local teksL = {}
   for _, d in ipairs(c:GetDescendants()) do
@@ -3852,6 +3942,10 @@ setelahAct = function(m)
   if (modeRun == nil or modeRun == "nightmare") and (m.eclipseUp or rute.eclMode) then modeRun = rute.eclMode or "eclipse" end
   local hati = num(m.hearts)
   rute.hasilMode, rute.hasilMenang, rute.hasilHati, rute.hasilLayar, rute.hasilGo = modeRun, menang, hati, nil, nil
+  -- hitungan run Eclipse / Boss Rush yang selesai (dibaca di server mana pun lewat file)
+  if (modeRun == "eclipse" or modeRun == "eclipseRush") and rute.hitungRun and (modeRun == "eclipseRush" or not (menang and (type(m.after) == "table" and m.after.next))) then
+    pcall(rute.hitungRun, menang)
+  end
   -- Eclipse kalah: catat, supaya Auto Eclipse di home tidak langsung mencoba lagi
   if (modeRun == "eclipse" or modeRun == "eclipseRush") and not menang then
     fs.tulis("AutoKK/ecl_kalah.txt", tostring(os.time()))
@@ -3859,9 +3953,36 @@ setelahAct = function(m)
   end
   local go
   local eclRun = modeRun == "eclipse" or modeRun == "eclipseRush"
-  if eclRun and (cfg.AutoEclipse or cfg.AutoAct ~= "off") then
+  local pulangTerakhir = rute.pulangTerakhir
+  rute.pulangTerakhir = nil
+  if eclRun and (cfg.AutoEclipse or pulangTerakhir or cfg.AutoAct ~= "off" or tostring(cfg.EclUlang or ""):find("%d")) then
     -- Eclipse: menang + ada act berikut -> NEXT ACT; rantai selesai / kalah -> RETURN HOME (pindah ke lobby)
     go = (menang and after.next and (not hati or hati > 1)) and "next" or "home"
+    -- ulang stage pilihan lewat PLAY IT AGAIN (hanya sesudah menang, heart cukup, batas kali belum habis)
+    local tahap, actNo = rute.tahapEclipse(m)
+    rute.eclUlangN = rute.eclUlangN or {}
+    local kunci = tostring(tahap)
+    local sudah = tonumber(rute.eclUlangN[kunci]) or 0
+    local batas = tonumber(cfg.EclUlangKali) or 3
+    local hatiOk = not hati or hati >= (tonumber(cfg.EclUlangHati) or 2)
+    local ulang = false
+    if menang and rute.stageDipilih(tahap) and (batas <= 0 or sudah < batas) and hatiOk then
+      if after.retry then go = "retry"; ulang = true; rute.eclUlangN[kunci] = sudah + 1
+      else log("Eclipse: stage " .. tahap .. " dipilih untuk diulang, tetapi server tidak memberi PLAY IT AGAIN") end
+    end
+    if pulangTerakhir then go = "home"; ulang = false end
+    if not ulang and go == "next" then
+      rute.eclTahap = tahap + 1
+      if cfg.EclUlangPulang and rute.stageTerakhir() > 0 and tahap >= rute.stageTerakhir() then go = "home" end
+    end
+    pcall(function()
+      local ks = {}
+      for k, v in pairs(after) do if v then table.insert(ks, tostring(k)) end end
+      fs.tambah("AutoKK/ecl_hasil.txt", string.format("%s mode=%s stage=%s act=%s hasil=%s heart=%s pilihan=%s -> %s%s\n",
+        os.date("%m-%d %H:%M"), tostring(modeRun), tostring(tahap), tostring(actNo), tostring(m.outcome), tostring(hati),
+        table.concat(ks, ","), go, ulang and (" (ulang " .. rute.eclUlangN[kunci] .. "/" .. (batas <= 0 and "∞" or batas) .. ")") or ""))
+    end)
+    rute.simpanEclRun()
     rute.hasilGo = go
     log(string.format("Eclipse selesai (%s, heart %s): %s dalam %s dtk", tostring(m.outcome), tostring(hati), go, tostring(cfg.JedaAct)))
     task.delay(cfg.JedaAct or 3, function()
@@ -3869,7 +3990,7 @@ setelahAct = function(m)
       rute.actSeq = m.seq
       pcall(function() CmdRemote:FireServer({ t = m.t, seq = m.seq, go = go }) end)
       log("AUTO ECLIPSE: " .. go)
-      if go == "home" then rute.eclMode = nil; fs.tulis("AutoKK/ecl_run.json", "{}") end
+      if go == "home" then rute.eclMode = nil; rute.eclTahap = 1; rute.eclUlangN = {}; rute.eclActs = nil; fs.tulis("AutoKK/ecl_run.json", "{}") end
       -- cadangan: bila server menolak / layar masih terbuka, kirim pulang sekali lagi
       if go == "home" then
         task.delay(12, function()
@@ -5021,6 +5142,13 @@ GS.teksEclipse = function(c)
     tostring(e.level), tostring(e.best), tostring(e.done), tostring(c.hearts), table.concat(acts, ", "), tostring(e.minAct))
   if type(M) == "table" then s ..= string.format("\nMusuh: HP ×%.2f · damage ×%.2f (Nightmare ×2.6 / ×2.1)", num(M.hp) or 0, num(M.dmg) or 0) end
   if GS.eclBerhenti then s ..= "\n! Auto Eclipse berhenti: " .. GS.eclBerhenti end
+  do
+    local r = rute.bacaRun()
+    local batas = tonumber(cfg.EclKali) or 0
+    s = s .. string.format("\nRun %s di %s: %d selesai (%d menang)%s", cfg.EclRush and "Boss Rush" or "3 act",
+      (tonumber(cfg.EclLevel) or 0) > 0 and ("E" .. cfg.EclLevel) or "level tertinggi", tonumber(r.n) or 0, tonumber(r.menang) or 0,
+      batas > 0 and (" dari " .. batas) or "")
+  end
   GS.eclTeks = s
 end
 local function pilihActEclipse(e)
@@ -5043,12 +5171,23 @@ local function mulaiEclipse(c)
     return false
   end
   if GS.eclBerhenti then return false end
-  local act = pilihActEclipse(e)
-  if not act then return false end
   local mode = cfg.EclRush and "eclipseRush" or "eclipse"
-  catat(string.format("Eclipse: mulai %s level %s di Act %s (pindah server)", mode, tostring(e.level), tostring(act)))
-  kirim({ t = "camp", op = "start", act = act, mode = mode, ecl = num(e.level) })
-  fs.tulis("AutoKK/ecl_run.json", HttpService:JSONEncode({ mode = mode, t = os.time(), level = num(e.level) }))
+  local act = pilihActEclipse(e)
+  if mode == "eclipseRush" then
+    -- seperti tombol START BOSS RUSH: act terakhir dari 10 act harian
+    local urut = {}
+    for _, a in pairs(type(e.acts) == "table" and e.acts or {}) do if num(a) then table.insert(urut, num(a)) end end
+    table.sort(urut)
+    act = urut[#urut] or act
+  end
+  if not act then return false end
+  local lv = num(e.level)
+  local pilih = tonumber(cfg.EclLevel) or 0
+  if pilih > 0 then lv = math.clamp(math.floor(pilih), 1, math.max(1, (num(e.best) or 0) + 1)) end
+  catat(string.format("Eclipse: mulai %s level %s di Act %s (pindah server)", mode, tostring(lv), tostring(act)))
+  kirim({ t = "camp", op = "start", act = act, mode = mode, ecl = lv })
+  rute.eclActs, rute.eclTahap, rute.eclUlangN = e.acts, 1, {}
+  fs.tulis("AutoKK/ecl_run.json", HttpService:JSONEncode({ mode = mode, t = os.time(), level = lv, acts = e.acts, tahap = 1, ulang = {} }))
   return true
 end
 
@@ -5140,6 +5279,7 @@ pcall(function()
         else an.atur = (md == "eclipse" or md == "eclipseRush") and { jenis = "eclipse", t = os.clock() } or nil end
       end
       if an.atur then an.atur.mulai = os.clock() end
+      if exp.ecl or exp.mode == "eclipse" or exp.mode == "eclipseRush" then rute.eclActKini = rute.actDari(exp.act) or rute.eclActKini end
       log("battleStart exp.act=" .. tostring(exp.act) .. " name=" .. tostring(exp.name) .. " atur=" .. tostring(an.atur and an.atur.jenis))
     elseif m.t == "battleEnd" then
       GS.dalamBattle = false
@@ -5364,6 +5504,34 @@ local function segmen(induk, opsi, getter, setter)
   end
   table.insert(segmenList, { bs = bs, getter = getter, hal = halDari(induk) })
 end
+-- pemilih stage Eclipse 1..10 (multi pilih, disimpan sebagai teks "2,5,7")
+rute.buatPilihStage = function(induk)
+  for baris = 0, 1 do
+    local r = buat("Frame", { LayoutOrder = urut(), BackgroundColor3 = WARNA.kartu2, BorderSizePixel = 0, Size = UDim2.new(1, 0, 0, HP and 34 or 30) }, induk)
+    sudut(r, 8)
+    pad(r, 3, 3)
+    for j = 1, 5 do
+      local n = baris * 5 + j
+      local b = buat("TextButton", { Size = UDim2.new(0.2, -2, 1, 0), Position = UDim2.new((j - 1) / 5, 1, 0, 0),
+        BorderSizePixel = 0, BackgroundColor3 = WARNA.emas, BackgroundTransparency = 1, Font = FONT_B, TextSize = 12,
+        TextColor3 = WARNA.redup, Text = "Act " .. n, AutoButtonColor = false }, r)
+      sudut(b, 6)
+      b.MouseButton1Click:Connect(function()
+        local set = {}
+        for x in tostring(cfg.EclUlang or ""):gmatch("%d+") do set[tonumber(x)] = true end
+        set[n] = not set[n] or nil
+        local o = {}
+        for k in pairs(set) do table.insert(o, k) end
+        table.sort(o)
+        local t = {}
+        for _, k in ipairs(o) do table.insert(t, tostring(k)) end
+        cfg.EclUlang = table.concat(t, ",")
+        simpan()
+      end)
+      table.insert(segmenList, { bs = { { b = b, id = true } }, getter = function() return rute.stageDipilih(n) end, hal = halDari(induk) })
+    end
+  end
+end
 -- pengatur angka:  nama  [ − ]  nilai  [ + ]
 local stepList = {}
 local function stepper(induk, nama, ket, get, set, mn, mx, step, fmt)
@@ -5506,6 +5674,11 @@ saklar(kEc, "AutoPulang", "Pulang otomatis", "Rantai habis / kalah: RETURN HOME 
 saklar(kEc, "AutoSkip", "Lewati cutscene & layar hasil", "Peti item, ECLIPSE BROKEN, NEXT ACT, kembali ke lobby")
 segmen(kEc, { { false, "3 act berantai" }, { true, "Boss Rush" } },
   function() return cfg.EclRush end, function(v) cfg.EclRush = v; simpan() end)
+stepCfg(kEc, "EclLevel", "Level Eclipse", "0 = tertinggi · maks clear terbaik + 1", 0, 500, 1, function(v) return v <= 0 and "Tertinggi" or ("E" .. v) end)
+stepCfg(kEc, "EclKali", "Jumlah run", "Sesudah ini Auto Eclipse berhenti · 0 = terus", 0, 200, 1, function(v) return v <= 0 and "Terus" or (v .. " run") end)
+tombol(kEc, "Reset hitungan run").MouseButton1Click:Connect(function() rute.resetRun() end)
+teks(kEc, "Ulang act tertentu (mode 3 act berantai; Boss Rush tidak bisa diulang per bos) · ketuk nomor", 11, WARNA.redup)
+rute.buatPilihStage(kEc)
 teks(kEc, "Mulai hanya bila heart minimal", 11, WARNA.redup)
 segmen(kEc, { { 2, "2 heart" }, { 3, "3 heart (aman)" } },
   function() return cfg.EclHatiMin end, function(v) cfg.EclHatiMin = v; simpan() end)
@@ -5809,6 +5982,13 @@ do
   saklar(k, "IkutTeleport", "Ikut pindah server", "Script jalan lagi di server baru")
   segmen(k, { { false, "3 act berantai" }, { true, "Boss Rush" } }, function() return cfg.EclRush end, function(v) cfg.EclRush = v; simpan() end)
   stepCfg(k, "EclHatiMin", "Heart minimal untuk mulai", "Di bawah ini Eclipse tidak dimulai", 1, 3, 1, fAngka(" heart"))
+  stepCfg(k, "EclLevel", "Level Eclipse", "0 = tertinggi · maks clear terbaik + 1", 0, 500, 1, function(v) return v <= 0 and "Tertinggi" or ("E" .. v) end)
+  stepCfg(k, "EclKali", "Jumlah run", "Sesudah ini Auto Eclipse berhenti · 0 = terus", 0, 200, 1, function(v) return v <= 0 and "Terus" or (v .. " run") end)
+  teks(k, "Ulang act tertentu · mode 3 act berantai (Boss Rush tidak punya PLAY IT AGAIN)", 11, WARNA.redup)
+  rute.buatPilihStage(k)
+  stepCfg(k, "EclUlangKali", "Ulang tiap stage", "0 = terus selama aman", 0, 50, 1, function(v) return v <= 0 and "Terus" or (v .. "x") end)
+  stepCfg(k, "EclUlangHati", "Heart minimal untuk ulang", "Di bawah ini lanjut ke stage berikut", 1, 3, 1, fAngka(" heart"))
+  saklar(k, "EclUlangPulang", "Pulang sesudah stage terakhir", "Lewati stage sisanya, mulai lagi dari awal")
   stepCfg(k, "EclJedaKalah", "Istirahat sesudah kalah", "0 = langsung coba lagi", 0, 24, 1, function(v) return v <= 0 and "Tidak" or string.format("%d jam", v) end)
   saklar(k, "AutoUmbra", "Auto Umbra", "Bintang sesuai tujuan build")
   saklar(k, "AutoLegacy", "Auto Legacy", "Naik rank bila Glory & Gold cukup")
@@ -6024,7 +6204,16 @@ end)
 -- yang sudah pernah ditonton (canSkip). Ditekan sama seperti jari/mouse: film berhenti lewat jalur resmi game,
 -- sinematik selesai normal, lalu giliran musuh & QTE bertahan berjalan seperti biasa.
 local function tombolSkipFilm(o)
-  return o:IsA("TextButton") and o.Name == "Skip" and tostring(o.Text):upper():find("SKIP") ~= nil
+  if not (o:IsA("TextButton") and o.Name == "Skip" and tostring(o.Text):upper():find("SKIP") ~= nil) then return false end
+  -- HANYA tombol di film sinematik (PO2_AionFilm / *Film*). Tombol Skip lain (mis. hadiah bos BossDraft) = jangan disentuh
+  local x = o.Parent
+  while x and x ~= pg do
+    local n = tostring(x.Name)
+    if n:find("Draft") or n:find("Choice") or n:find("Overlay") then return false end
+    if n:find("Film") then return true end
+    x = x.Parent
+  end
+  return false
 end
 local function tekanSkipFilm(o)
   if cfg.SkipUlti == "off" or not hidup then return end
@@ -6033,7 +6222,17 @@ local function tekanSkipFilm(o)
     for _ = 1, 8 do
       if not (hidup and o.Parent) or cfg.SkipUlti == "off" then return end
       if o.Visible and o.AbsoluteSize.X > 0 then
-        pcall(getgenv().POAP_klikGui, o)
+        local okK, hasilK = pcall(getgenv().POAP_klikGui, o)
+        if not (okK and hasilK) then
+          -- executor tanpa VirtualInputManager (sebagian HP): panggil sambungan klik tombol langsung
+          pcall(function()
+            if getconnections then
+              for _, sig in ipairs({ o.MouseButton1Click, o.Activated }) do
+                for _, c in ipairs(getconnections(sig)) do pcall(function() if c.Fire then c:Fire() elseif c.Function then c.Function() end end) end
+              end
+            elseif firesignal then firesignal(o.MouseButton1Click) end
+          end)
+        end
         stat.skipUlti = (stat.skipUlti or 0) + 1
         log("skip sinematik: tombol " .. o:GetFullName())
       end
@@ -6068,18 +6267,27 @@ local KODE_ANTRE = [==[
 task.wait(2)
 if not game:IsLoaded() then game.Loaded:Wait() end
 local okC, c = pcall(readfile, "AutoKK/pixelodyssey.json")
-if okC and type(c) == "string" and c:find('"IkutTeleport":false') then return end
-for _, p in ipairs({ "AutoKK/po_terbaru.lua", "AutoKK/po_v42.lua", "AutoKK/po_v41.lua", "AutoKK/po_v40.lua", "AutoKK/po_v39.lua", "PixelOdyssey_AutoPerfect_v3.9.lua", "AutoKK/po_v38.lua", "AutoKK/po_v37.lua" }) do
+if okC and type(c) == "string" and c:find('"IkutTeleport":false') and not c:find('"AutoEclipse":true') then return end
+-- hanya file terbaru (versi lama tidak pernah dimuat lagi), lalu cadangan internet
+for _, p in ipairs({ "AutoKK/po_terbaru.lua" }) do
   local ok, src = pcall(readfile, p)
   if ok and type(src) == "string" and #src > 5000 then
     local f = loadstring(src)
     if f then task.spawn(f) return end
   end
 end
+-- cadangan: ambil dari internet (UrlSkrip di pengaturan, mis. GitHub raw)
+local url = okC and type(c) == "string" and c:match('"UrlSkrip":"([^"]+)"')
+url = url and url:gsub("\\/", "/") or "https://raw.githubusercontent.com/zxhell27/Po/refs/heads/main/Po_4.2.lua"
+local okH, src = pcall(function() return game:HttpGet(url) end)
+if okH and type(src) == "string" and #src > 5000 then
+  local f = loadstring(src)
+  if f then task.spawn(f) return end
+end
 warn("[POAP] file script tidak ditemukan untuk dijalankan ulang (simpan sebagai AutoKK/po_terbaru.lua)")
 ]==]
 local function antreTeleport()
-  if G.POAP_ANTRE or not cfg.IkutTeleport then return end
+  if G.POAP_ANTRE or not (cfg.IkutTeleport or cfg.AutoEclipse) then return end
   local q = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
   if type(q) ~= "function" then log("queue_on_teleport tidak ada di executor ini") return end
   if pcall(q, KODE_ANTRE) then G.POAP_ANTRE = true; log("script diantrekan untuk pindah server berikutnya") end
